@@ -1,11 +1,12 @@
 import json
 import os
 import sys
+import time
 import traceback
 from pathlib import Path
 from urllib.parse import unquote
 
-from PySide6.QtCore import Qt, QThread, Signal, QUrl, QSettings, QStandardPaths
+from PySide6.QtCore import Qt, QThread, QTimer, Signal, QUrl, QSettings, QStandardPaths
 from PySide6.QtGui import QFont, QFontMetrics, QIcon
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
@@ -157,6 +158,7 @@ QLabel#capacity_warn {{ color: {warn}; font-weight: 600; }}
 QLabel#capacity_full {{ color: {bad}; font-weight: 600; }}
 QLabel#status_dot_loading {{ color: {warn}; font-size: 14px; }}
 QLabel#status_dot_ready {{ color: {good}; font-size: 14px; }}
+QLabel#status_dot_warning {{ color: {warn}; font-size: 14px; }}
 QLabel#status_dot_error {{ color: {bad}; font-size: 14px; }}
 QGroupBox {{
     border: 1px solid {border}; border-radius: {r6};
@@ -273,18 +275,38 @@ QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
 
 
 def load_presets():
-    if not PRESETS_FILE.exists():
-        return {}
+    """
+    Return (presets, warning).
+
+    A damaged file is renamed, never overwritten, so its presets can still be recovered.
+    Raises OSError if the file exists but can't be read or renamed.
+    """
     try:
-        with open(PRESETS_FILE, "r") as f:
-            return json.load(f)
-    except Exception:
-        return {}
+        raw = PRESETS_FILE.read_bytes()
+    except FileNotFoundError:
+        return {}, None
+    try:
+        presets = json.loads(raw.decode("utf-8"))
+        if not isinstance(presets, dict) or not all(isinstance(p, dict) for p in presets.values()):
+            raise ValueError("unexpected contents")
+        return presets, None
+    except ValueError as exc:
+        damaged = PRESETS_FILE.with_name(f"presets.damaged-{time.strftime('%Y%m%d-%H%M%S')}.json")
+        os.replace(PRESETS_FILE, damaged)
+        return {}, (
+            f"Your saved presets couldn't be read ({exc}).\n\n"
+            f"The damaged file was kept as:\n{damaged}"
+        )
 
 
 def save_presets(presets):
-    with open(PRESETS_FILE, "w") as f:
+    """Write presets so that a crash part-way leaves the old file intact."""
+    partial = PRESETS_FILE.with_name(PRESETS_FILE.name + ".tmp")
+    with open(partial, "w", encoding="utf-8") as f:
         json.dump(presets, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(partial, PRESETS_FILE)
 
 
 def _allowed_priority_colors():
@@ -320,6 +342,17 @@ def _load_priority_colors(settings):
         return list(DEFAULT_PRIORITY_COLORS)
 
 
+def model_status(load_errors):
+    """Status bar (kind, text, details) for the models that failed to load."""
+    if not load_errors:
+        return "ready", "Models loaded · Ready to optimize", ""
+    details = "\n".join(load_errors.values())
+    if len(load_errors) == 3:
+        return "warning", "Models unavailable · Ready, using built-in search", details
+    names = " or ".join(load_errors)
+    return "warning", f"Ready · No {names} model, using built-in search for those ships", details
+
+
 class ModelLoader(QThread):
     ready = Signal(object)
     failed = Signal(str)
@@ -328,27 +361,46 @@ class ModelLoader(QThread):
         try:
             from ensemble_inference import EnsembleRouter
             router = EnsembleRouter(base_dir=str(RESOURCE_ROOT))
+            router.load_models()
             self.ready.emit(router)
         except Exception as e:
             self.failed.emit(f"{e}\n\n{traceback.format_exc()}")
 
 
+class PackingCancelled(Exception):
+    """Raised between boxes to stop a packing run."""
+
+
 class PackingWorker(QThread):
     done = Signal(object)
     failed = Signal(str)
+    cancelled = Signal()
+    progress = Signal(int)  # percent of boxes processed
 
     def __init__(self, router, ship_grids, manifest):
         super().__init__()
         self.router = router
         self.ship_grids = ship_grids
         self.manifest = manifest
+        self._percent = None
 
     def run(self):
         try:
-            result = self.router.route_manifest(self.ship_grids, self.manifest, diagnose=True)
+            result = self.router.route_manifest(
+                self.ship_grids, self.manifest, diagnose=True, on_step=self._on_step)
             self.done.emit(result)
+        except PackingCancelled:
+            self.cancelled.emit()
         except Exception as e:
             self.failed.emit(f"{e}\n\n{traceback.format_exc()}")
+
+    def _on_step(self, boxes_done, total_boxes):
+        if self.isInterruptionRequested():
+            raise PackingCancelled
+        percent = boxes_done * 100 // total_boxes
+        if percent != self._percent:
+            self._percent = percent
+            self.progress.emit(percent)
 
 
 class CompressibleLabel(QLabel):
@@ -575,8 +627,12 @@ class MainWindow(QMainWindow):
 
         self.settings = QSettings(self.SETTINGS_ORG, self.SETTINGS_APP)
         self.router = None
+        self.loader = None
+        self.worker = None
         self.ships_data = self._load_ships()
-        self.presets = load_presets()
+        self.presets = {}
+        self._presets_loaded = False
+        self._load_presets_at_startup()
         self._viewer_messages_ready = False
 
         self.theme_style = str(self.settings.value("theme_style", "modern"))
@@ -592,6 +648,16 @@ class MainWindow(QMainWindow):
         self._refresh_preset_combo()
         self._restore_state()
         self._start_model_load()
+
+    def _load_presets_at_startup(self):
+        try:
+            self.presets, warning = load_presets()
+            self._presets_loaded = True
+        except OSError as exc:
+            warning = f"Your saved presets couldn't be opened:\n{exc}"
+        if warning:
+            # Wait for the window to appear, so the message isn't shown on its own.
+            QTimer.singleShot(0, lambda: QMessageBox.warning(self, "Presets", warning))
 
     def _load_ships(self):
         try:
@@ -773,12 +839,17 @@ class MainWindow(QMainWindow):
         self.optimize_progress = QProgressBar()
         self.optimize_progress.setObjectName("optimize_progress")
         self.optimize_progress.setTextVisible(True)
-        self.optimize_progress.setRange(0, 1)
-        self.optimize_progress.setValue(0)
-        self.optimize_progress.setFormat("Packing cargo...")
         self.optimize_progress.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.optimize_progress.hide()
-        root.addWidget(self.optimize_progress)
+        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn.setObjectName("danger")
+        self.cancel_btn.setToolTip("Stop packing and keep the previous result")
+        self.cancel_btn.clicked.connect(self._on_cancel_packing)
+        busy_row = QHBoxLayout()
+        busy_row.setSpacing(8)
+        busy_row.addWidget(self.optimize_progress, 1)
+        busy_row.addWidget(self.cancel_btn)
+        root.addLayout(busy_row)
+        self._set_packing_busy(False)
 
         # Status bar with model indicator
         self.status = QStatusBar()
@@ -807,6 +878,12 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("splitter", self.splitter.sizes())
+        # Qt aborts the process if a thread is destroyed while it's still running.
+        self.hide()
+        for thread in (self.loader, self.worker):
+            if thread is not None and thread.isRunning():
+                thread.requestInterruption()
+                thread.wait(15000)
         super().closeEvent(event)
 
     def _palette(self):
@@ -957,34 +1034,57 @@ class MainWindow(QMainWindow):
         self.router = router
         self._set_packing_busy(False)
         self.optimize_btn.setEnabled(True)
-        self._set_status("ready", "Models loaded · Ready to optimize")
+        kind, text, details = model_status(router.load_errors)
+        self._set_status(kind, text)
+        if details:
+            self.status_text.setToolTip(f"{text}\n{details}")
 
     def _on_models_failed(self, msg):
         self._set_status("error", "Model load failed")
         QMessageBox.critical(self, "Model Load Error", msg)
 
     def _set_status(self, kind, text):
-        # kind in {"loading", "ready", "error"}
+        # kind in {"loading", "ready", "warning", "error"}
         self.status_dot.setObjectName(f"status_dot_{kind}")
         self.status_dot.style().unpolish(self.status_dot)
         self.status_dot.style().polish(self.status_dot)
         self.status_text.setText(text)
 
     def _set_packing_busy(self, busy):
-        if busy:
-            self.optimize_btn.hide()
-            self.optimize_progress.setRange(0, 0)
-            self.optimize_progress.setFormat("Packing cargo...")
-            self.optimize_progress.show()
-        else:
-            self.optimize_progress.hide()
-            self.optimize_progress.setRange(0, 1)
-            self.optimize_progress.setValue(0)
-            self.optimize_btn.show()
+        self.optimize_btn.setVisible(not busy)
+        self.optimize_progress.setVisible(busy)
+        self.cancel_btn.setVisible(busy)
+        self.cancel_btn.setEnabled(busy)
+        self.optimize_progress.setRange(0, 100)
+        self.optimize_progress.setValue(0)
+        self.optimize_progress.setFormat("Packing cargo... %p%")
+
+    def _on_cancel_packing(self):
+        self.cancel_btn.setEnabled(False)
+        self.optimize_progress.setFormat("Cancelling...")
+        self.worker.requestInterruption()
 
     def _refresh_preset_combo(self):
         self.preset_combo.clear()
         self.preset_combo.addItems(sorted(self.presets.keys()))
+
+    def _store_presets(self, change):
+        """Apply change(presets) and save. On failure, report it and keep the old presets."""
+        try:
+            if not self._presets_loaded:
+                # They couldn't be opened at startup. Saving now would erase them, so retry.
+                self.presets, warning = load_presets()
+                self._presets_loaded = True
+                if warning:
+                    QMessageBox.warning(self, "Presets", warning)
+            updated = dict(self.presets)
+            change(updated)
+            save_presets(updated)
+        except OSError as exc:
+            QMessageBox.critical(self, "Presets", f"Your presets weren't saved:\n{exc}")
+            return False
+        self.presets = updated
+        return True
 
     def _on_save_preset(self):
         name, ok = QInputDialog.getText(self, "Save Preset", "Preset name:")
@@ -999,11 +1099,12 @@ class MainWindow(QMainWindow):
             )
             if confirm != QMessageBox.Yes:
                 return
-        self.presets[name] = {
+        preset = {
             "ship": self.ship_combo.currentText(),
             "manifest": self.cargo_table.to_manifest(),
         }
-        save_presets(self.presets)
+        if not self._store_presets(lambda presets: presets.update({name: preset})):
+            return
         self._refresh_preset_combo()
         self.preset_combo.setCurrentText(name)
         self._set_status("ready", f"Saved preset '{name}'")
@@ -1040,8 +1141,8 @@ class MainWindow(QMainWindow):
         )
         if confirm != QMessageBox.Yes:
             return
-        del self.presets[name]
-        save_presets(self.presets)
+        if not self._store_presets(lambda presets: presets.pop(name, None)):
+            return
         self._refresh_preset_combo()
         self._set_status("ready", f"Deleted preset '{name}'")
 
@@ -1073,11 +1174,14 @@ class MainWindow(QMainWindow):
         self.optimize_btn.setEnabled(False)
         self._set_packing_busy(True)
         self._set_status("loading", "Optimizing…")
-        self.results_view.setPlainText("Running packing…")
 
+        if self.worker is not None:
+            self.worker.wait()
         self.worker = PackingWorker(self.router, ship_grids, manifest)
         self.worker.done.connect(self._on_pack_done)
         self.worker.failed.connect(self._on_pack_failed)
+        self.worker.cancelled.connect(self._on_pack_cancelled)
+        self.worker.progress.connect(self.optimize_progress.setValue)
         self.worker.start()
 
     def _on_pack_done(self, result):
@@ -1085,7 +1189,11 @@ class MainWindow(QMainWindow):
         self.optimize_btn.setEnabled(True)
         sr = result.get("metrics", {}).get("success_rate", 0) * 100
         ut = result.get("metrics", {}).get("volume_utilization", 0) * 100
-        self._set_status("ready", f"Done · SR {sr:.1f}% · Util {ut:.1f}%")
+        text = f"Done · SR {sr:.1f}% · Util {ut:.1f}%"
+        if result.get("routing", {}).get("problem"):
+            self._set_status("warning", f"{text} · Built-in search, no model")
+        else:
+            self._set_status("ready", text)
         self.results_view.setPlainText(self._format_result(result))
         self._push_to_viewer(result)
 
@@ -1112,6 +1220,11 @@ class MainWindow(QMainWindow):
                 self._set_status("error", f"3D view: {msg}")
         self.viewer.page().runJavaScript(js, 0, _cb)
 
+    def _on_pack_cancelled(self):
+        self._set_packing_busy(False)
+        self.optimize_btn.setEnabled(True)
+        self._set_status("ready", "Packing cancelled")
+
     def _on_pack_failed(self, msg):
         self._set_packing_busy(False)
         self.optimize_btn.setEnabled(True)
@@ -1130,6 +1243,14 @@ class MainWindow(QMainWindow):
         lines.append(f"Success rate:       {sr:.1f}% ({placed} placed)")
         lines.append(f"Volume utilization: {util:.1f}%")
         lines.append(f"Unplaced items:     {len(unplaced)}")
+        routing = result.get("routing")
+        if routing:
+            if routing["model"]:
+                lines.append(f"Packed by:          {routing['model']} model")
+            else:
+                lines.append("Packed by:          built-in search")
+                lines.append(f"The {routing['expected_model']} model for this ship couldn't be used:")
+                lines.append(f"  {routing['problem']}")
         lines.append("=" * 60)
 
         by_grid = {}
@@ -1163,7 +1284,10 @@ class MainWindow(QMainWindow):
                 lines.append("DIAGNOSTICS")
                 lines.append("=" * 60)
             if repaired:
-                lines.append(f"\nFallback placed {len(repaired)} item(s) the model would have skipped:")
+                if routing and not routing["model"]:
+                    lines.append(f"\n{len(repaired)} item(s) only fit out of priority order:")
+                else:
+                    lines.append(f"\nFallback placed {len(repaired)} item(s) the model would have skipped:")
                 for r in repaired:
                     priority_note = " [placed out of priority order]" if r.get("priority_relaxed") else ""
                     lines.append(
