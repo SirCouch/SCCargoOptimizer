@@ -1,14 +1,42 @@
 from dataclasses import dataclass
-from itertools import product
+from itertools import combinations, product
 
 import numpy as np
 import torch
 from torch_geometric.data import Data
 
-from scu_manifest_generator import generate_scu_manifest, manifest_to_item_list
 from .box3d import Box3D, _integer_triplet
 from .grid_utils import grid_blocked_volume, normalize_grids
 from .mer_manager import MERManager
+
+NODE_FEATURE_DIM = 13
+
+
+def _both_ways(pairs):
+    pairs = np.asarray(pairs, dtype=np.int64).reshape(-1, 2)
+    return np.concatenate((pairs, pairs[:, ::-1]))
+
+
+class _RowBuffer:
+    """Append-only 2-D array, so each step reuses earlier rows instead of rebuilding them."""
+
+    def __init__(self, columns, dtype):
+        self._data = np.empty((256, columns), dtype=dtype)
+        self._count = 0
+
+    @property
+    def rows(self):
+        return self._data[:self._count]
+
+    def extend(self, rows):
+        rows = np.asarray(rows, dtype=self._data.dtype).reshape(-1, self._data.shape[1])
+        count = self._count + len(rows)
+        if count > len(self._data):
+            grown = np.empty((max(count, 2 * len(self._data)), self._data.shape[1]), self._data.dtype)
+            grown[:self._count] = self.rows
+            self._data = grown
+        self._data[self._count:count] = rows
+        self._count = count
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,10 +56,7 @@ class DRLBinPackingEnv:
     NODE_TYPE_MER = 3
     NODE_TYPE_SHIP = 4
 
-    def __init__(self, grids_list=None, max_stack_weight=100000.0):
-        if grids_list is None:
-            grids_list = [((10, 10, 10), "Main")]
-
+    def __init__(self, grids_list, max_stack_weight=100000.0):
         self.grid_defs = normalize_grids(grids_list)
         self.grids = [
             {
@@ -54,6 +79,16 @@ class DRLBinPackingEnv:
         self.total_ship_volume = sum(self.grid_volumes)
         self.max_stack_weight = max_stack_weight
 
+        # Graph nodes are ordered: ship, grids, current box, placed boxes, free regions.
+        ship_node, item_node = 0, 1 + len(self.grids)
+        grid_nodes = range(1, item_node)
+        self._placed_start = item_node + 1
+        self._fixed_edges = _both_ways(
+            [(ship_node, node) for node in grid_nodes]
+            + list(combinations(grid_nodes, 2))
+            + [(item_node, node) for node in grid_nodes]
+        )
+
         self.cargo_manifest = []
         self.current_item_idx = 0
         self.current_item = None
@@ -62,7 +97,6 @@ class DRLBinPackingEnv:
         self._initialize_runtime_state()
 
     def _initialize_runtime_state(self):
-        self.steps_in_episode = 0
         self.placed_items = []
         self.mer_managers = [MERManager(grid["dims"]) for grid in self.grids]
         self._cached_mers = None
@@ -72,27 +106,14 @@ class DRLBinPackingEnv:
         self._occupancy = [np.full(grid["dims"], -1, dtype=np.int32) for grid in self.grids]
         self._support_mask = [np.zeros(grid["dims"], dtype=np.bool_) for grid in self.grids]
         self._priority_y_bounds = [dict() for _grid in self.grids]
-        self._placed_node_features = []
-        self._placed_node_positions = []
-        self._placed_touch_edges = []
+        self._placed_features = _RowBuffer(NODE_FEATURE_DIM, np.float32)
+        self._placed_bounds = _RowBuffer(7, np.int64)  # grid, then low and high corners
+        self._placed_edges = _RowBuffer(2, np.int64)
 
-    def reset(self, cargo_manifest=None, difficulty=None):
+    def reset(self, cargo_manifest):
         self._initialize_runtime_state()
         self._seed_blockers()
-
-        if cargo_manifest is None:
-            total_vol = int(sum(self.grid_volumes))
-            manifest = generate_scu_manifest(
-                grid_dims=(total_vol, 1, 1),
-                grids_list=self.grid_defs,
-                target_fill_ratio=0.7,
-                difficulty=difficulty if difficulty is not None else "medium",
-                priority_groups=3,
-            )
-            self.cargo_manifest = manifest_to_item_list(manifest)
-        else:
-            self.cargo_manifest = cargo_manifest
-
+        self.cargo_manifest = cargo_manifest
         self.current_item_idx = 0
         self.successful_placements = 0
         self.total_items = len(self.cargo_manifest)
@@ -100,7 +121,6 @@ class DRLBinPackingEnv:
             self._get_item_features(self.cargo_manifest[0])
             if self.cargo_manifest else None
         )
-        return self._build_graph_state()
 
     def _placement_record(self, box, weight, priority, grid_idx, is_blocker=False, supports=True):
         return {
@@ -158,36 +178,29 @@ class DRLBinPackingEnv:
         self._cached_mers = None
         self._resolved_actions = {}
 
-    @staticmethod
-    def _boxes_touch(first, second, eps=0.001):
-        x_overlap = first["x1"] < second["x2"] and first["x2"] > second["x1"]
-        y_overlap = first["y1"] < second["y2"] and first["y2"] > second["y1"]
-        z_overlap = first["z1"] < second["z2"] and first["z2"] > second["z1"]
-        x_touch = abs(first["x1"] - second["x2"]) < eps or abs(first["x2"] - second["x1"]) < eps
-        y_touch = abs(first["y1"] - second["y2"]) < eps or abs(first["y2"] - second["y1"]) < eps
-        z_touch = abs(first["z1"] - second["z2"]) < eps or abs(first["z2"] - second["z1"]) < eps
-        return (
-            (x_touch and y_overlap and z_overlap) or
-            (y_touch and x_overlap and z_overlap) or
-            (z_touch and x_overlap and y_overlap)
-        )
-
     def _cache_placed_graph_entry(self, placed_idx):
         placed = self.placed_items[placed_idx]
-        self._placed_node_features.append([
-            self.NODE_TYPE_PLACED,
-            placed["x2"] - placed["x1"],
-            placed["y2"] - placed["y1"],
-            placed["z2"] - placed["z1"],
-            placed["weight"],
-            placed["priority"],
-            placed["grid_idx"],
-            0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-        ])
-        self._placed_node_positions.append([placed["x1"], placed["y1"], placed["z1"]])
-        for other_idx, other in enumerate(self.placed_items[:placed_idx]):
-            if other["grid_idx"] == placed["grid_idx"] and self._boxes_touch(other, placed):
-                self._placed_touch_edges.append((other_idx, placed_idx))
+        grid_idx = placed["grid_idx"]
+        low = np.array((placed["x1"], placed["y1"], placed["z1"]))
+        high = np.array((placed["x2"], placed["y2"], placed["z2"]))
+
+        # Boxes touch when they meet on one axis and overlap on the other two.
+        others = self._placed_bounds.rows
+        other_low, other_high = others[:, 1:4], others[:, 4:7]
+        overlap = (other_low < high) & (other_high > low)
+        meet = (other_low == high) | (other_high == low)
+        touching = (others[:, 0] == grid_idx) & (
+            meet & overlap[:, [1, 2, 0]] & overlap[:, [2, 0, 1]]).any(axis=1)
+
+        node = self._placed_start + placed_idx
+        neighbours = [1 + grid_idx, *(self._placed_start + np.flatnonzero(touching))]
+        self._placed_edges.extend(_both_ways([(node, neighbour) for neighbour in neighbours]))
+        self._placed_bounds.extend([(grid_idx, *low, *high)])
+        self._placed_features.extend([(
+            self.NODE_TYPE_PLACED, *(high - low),
+            placed["weight"], placed["priority"], grid_idx,
+            0, 0, 0, 0, 0, 0,
+        )])
 
     def _commit_box(self, box, weight, priority, grid_idx, is_blocker=False, supports=True):
         occupancy = self._occupancy[grid_idx]
@@ -237,42 +250,6 @@ class DRLBinPackingEnv:
         self._commit_resolved(resolved)
         self._move_to_next_item()
         return self.current_item is None, {"feasible": True}
-
-    def step(self, action):
-        self.steps_in_episode += 1
-        if self.steps_in_episode > max(1, self.total_items):
-            return self._build_graph_state(), -10, True, {"error": "Episode timeout"}
-        if self.current_item is None:
-            return self._build_graph_state(), 0, True, {"error": "No item to place"}
-
-        all_mers = self._get_all_mers()
-        if not all_mers:
-            return self._build_graph_state(), -10, True, {"error": "No MERs available"}
-        if int(action) // 2 >= len(all_mers):
-            self._move_to_next_item()
-            return self._build_graph_state(), -5, self.current_item is None, {"error": "Invalid MER index"}
-
-        resolved = self._resolved_actions.get(int(action))
-        if resolved is None:
-            resolved = self._resolve_action(int(action))
-        if resolved is None:
-            self._move_to_next_item()
-            return self._build_graph_state(), -5.0, self.current_item is None, {"feasible": False}
-
-        item_priority = self.current_item["priority"]
-        placed_box = self._commit_resolved(resolved)
-        reward = self._calculate_reward(
-            resolved.position,
-            resolved.dimensions,
-            resolved.grid_idx,
-            self.grids[resolved.grid_idx]["dims"],
-            item_priority,
-        )
-        self._move_to_next_item()
-        done = self.current_item is None
-        if done and self.successful_placements == self.total_items:
-            reward += min(5.0 * self.total_items, 100.0)
-        return self._build_graph_state(), reward, done, {"feasible": True, "box": placed_box}
 
     def _move_to_next_item(self):
         self.current_item_idx += 1
@@ -333,65 +310,6 @@ class DRLBinPackingEnv:
                         return False
                     if weight > placed["weight"]:
                         return False
-        return True
-
-    def _check_additional_constraints(
-        self,
-        position,
-        dimensions,
-        weight,
-        priority,
-        grid_idx,
-        grid_dims=None,
-        enforce_priority=True,
-    ):
-        return self._check_constraints_fast(
-            position,
-            dimensions,
-            weight,
-            priority,
-            grid_idx,
-            grid_dims=grid_dims,
-            enforce_priority=enforce_priority,
-        )
-
-    def _check_support(self, item_box, grid_items, min_ratio=0.99):
-        if item_box.z1 == 0:
-            return True
-        supported = 0
-        for placed in grid_items:
-            if placed.get("is_blocker") and not placed.get("supports", True):
-                continue
-            box = placed["box"]
-            if box.z2 == item_box.z1:
-                supported += max(0, min(item_box.x2, box.x2) - max(item_box.x1, box.x1)) * max(
-                    0, min(item_box.y2, box.y2) - max(item_box.y1, box.y1))
-        return supported / (item_box.width * item_box.length) >= min_ratio
-
-    def _check_stacking_weight(self, item_box, item_weight, grid_items):
-        for placed in grid_items:
-            if placed.get("is_blocker"):
-                continue
-            box = placed["box"]
-            if (
-                box.z2 <= item_box.z1 and
-                box.x1 < item_box.x2 and box.x2 > item_box.x1 and
-                box.y1 < item_box.y2 and box.y2 > item_box.y1
-            ):
-                if placed["weight"] + item_weight > self.max_stack_weight:
-                    return False
-                if item_weight > placed["weight"]:
-                    return False
-        return True
-
-    def _check_priority_constraint(self, item_box, item_priority, grid_items):
-        for placed in grid_items:
-            if placed.get("is_blocker"):
-                continue
-            if item_priority < placed["priority"] and item_box.y1 > placed["y1"]:
-                return False
-            if item_priority > placed["priority"] and item_box.y1 < placed["y1"]:
-                return False
         return True
 
     def _candidate_anchors(self, bounds, item_dims, grid_idx, include_mers=False):
@@ -542,62 +460,19 @@ class DRLBinPackingEnv:
                         )
         return None
 
-    def _calculate_reward(self, position, dimensions, grid_idx, grid_dims, item_priority):
-        x, y, z = position
-        width, length, height = dimensions
-        grid_width, grid_length, grid_height = grid_dims
-        volume_ratio = (width * length * height) / self.grid_volumes[grid_idx] if self.grid_volumes[grid_idx] else 0
-        reward = volume_ratio * 10.0
-        x2, y2, z2 = x + width, y + length, z + height
-
-        touching_reward = 0.0
-        touching_reward += 0.5 if x == 0 else 0.0
-        touching_reward += 0.5 if y == 0 else 0.0
-        touching_reward += 0.5 if z == 0 else 0.0
-        touching_reward += 0.5 if x2 == grid_width else 0.0
-        touching_reward += 0.5 if y2 == grid_length else 0.0
-        touching_reward += 0.5 if z2 == grid_height else 0.0
-
-        grid_items = [placed for placed in self.placed_items if placed["grid_idx"] == grid_idx]
-        previous = grid_items[:-1]
-        same_priority = sum(
-            1 for placed in previous
-            if not placed["is_blocker"] and placed["priority"] == item_priority
-        )
-        touching_reward += min(3.0, 0.4 * same_priority)
-        touching_reward += 2.0
-
-        for placed in previous:
-            if (
-                x == placed["x2"] or x2 == placed["x1"] or
-                y == placed["y2"] or y2 == placed["y1"] or
-                z == placed["z2"] or z2 == placed["z1"]
-            ):
-                touching_reward += 0.5
-            if not placed["is_blocker"] and abs(placed["priority"] - item_priority) <= 1:
-                touching_reward += 0.25
-
-        reward += 2.0 + min(touching_reward, 2.0)
-        if len(self.grids) > 1:
-            fill_ratios = [
-                self._grid_placed_vol[index] / self.grid_volumes[index]
-                if self.grid_volumes[index] else 0.0
-                for index in range(len(self.grids))
-            ]
-            reward += max(1.0 - float(np.std(fill_ratios)), 0.0) * 2.0
-        return reward
-
     def _build_graph_state(self):
-        node_features = [[self.NODE_TYPE_SHIP] + [0.0] * 12]
-        node_types = [self.NODE_TYPE_SHIP]
-        node_positions = [[0.0, 0.0, 0.0]]
-        ship_node_idx = 0
-        container_indices = {}
+        """Describe the current step to the actor as a graph."""
+        placed = self._placed_features.rows
+        all_mers = self._get_all_mers()
+        item_node = self._placed_start - 1
+        mer_start = self._placed_start + len(placed)
+        x = np.zeros((mer_start + len(all_mers), NODE_FEATURE_DIM), dtype=np.float32)
 
+        x[0, 0] = self.NODE_TYPE_SHIP
         for grid_idx, grid in enumerate(self.grids):
             grid_volume = self.grid_volumes[grid_idx]
             width, length, height = grid["dims"]
-            node_features.append([
+            x[1 + grid_idx] = (
                 self.NODE_TYPE_CONTAINER,
                 width, length, height,
                 self._grid_placed_count[grid_idx],
@@ -609,94 +484,40 @@ class DRLBinPackingEnv:
                 length / height if height else 0.0,
                 grid_volume / self.total_ship_volume if self.total_ship_volume else 0.0,
                 grid_idx,
-            ])
-            node_types.append(self.NODE_TYPE_CONTAINER)
-            node_positions.append([0.0, 0.0, 0.0])
-            container_indices[grid_idx] = len(node_features) - 1
+            )
+        x[item_node, :6] = (
+            self.NODE_TYPE_ITEM,
+            *self.current_item["dimensions"],
+            self.current_item["weight"],
+            self.current_item["priority"],
+        )
+        x[self._placed_start:mer_start] = placed
 
-        current_item_node_idx = -1
-        if self.current_item is not None:
-            width, length, height = self.current_item["dimensions"]
-            node_features.append([
-                self.NODE_TYPE_ITEM,
-                width, length, height,
-                self.current_item["weight"],
-                self.current_item["priority"],
-                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-            ])
-            node_types.append(self.NODE_TYPE_ITEM)
-            node_positions.append([0.0, 0.0, 0.0])
-            current_item_node_idx = len(node_features) - 1
-
-        placed_start = len(node_features)
-        node_features.extend(self._placed_node_features)
-        node_types.extend([self.NODE_TYPE_PLACED] * len(self._placed_node_features))
-        node_positions.extend(self._placed_node_positions)
-
-        all_mers = self._get_all_mers()
-        mer_indices = {}
-        for mer_idx, mer_info in enumerate(all_mers):
-            mer = mer_info["box"]
-            grid_volume = self.grid_volumes[mer_info["grid_idx"]]
-            node_features.append([
+        fitting = [
+            set(manager.get_feasible_mers(self.current_item["dimensions"]))
+            for manager in self.mer_managers
+        ]
+        mer_edges = []
+        for node, mer_info in enumerate(all_mers, start=mer_start):
+            mer, grid_idx = mer_info["box"], mer_info["grid_idx"]
+            grid_volume = self.grid_volumes[grid_idx]
+            x[node, :7] = (
                 self.NODE_TYPE_MER,
                 mer.width, mer.length, mer.height,
                 mer.volume,
-                mer_info["grid_idx"],
+                grid_idx,
                 mer.volume / grid_volume if grid_volume else 0.0,
-                0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-            ])
-            node_types.append(self.NODE_TYPE_MER)
-            node_positions.append([mer.x1, mer.y1, mer.z1])
-            mer_indices[mer_idx] = len(node_features) - 1
+            )
+            mer_edges.append((1 + grid_idx, node))
+            if mer_info["mer_idx"] in fitting[grid_idx]:
+                mer_edges.append((item_node, node))
 
-        edges = []
-        for container_idx in container_indices.values():
-            edges.extend(((ship_node_idx, container_idx), (container_idx, ship_node_idx)))
-
-        container_nodes = list(container_indices.values())
-        for first_idx, first in enumerate(container_nodes):
-            for second in container_nodes[first_idx + 1:]:
-                edges.extend(((first, second), (second, first)))
-
-        for placed_idx, placed in enumerate(self.placed_items):
-            node_idx = placed_start + placed_idx
-            container_idx = container_indices[placed["grid_idx"]]
-            edges.extend(((container_idx, node_idx), (node_idx, container_idx)))
-
-        for mer_idx, mer_info in enumerate(all_mers):
-            node_idx = mer_indices[mer_idx]
-            container_idx = container_indices[mer_info["grid_idx"]]
-            edges.extend(((container_idx, node_idx), (node_idx, container_idx)))
-
-        if current_item_node_idx != -1:
-            for container_idx in container_indices.values():
-                edges.extend(((current_item_node_idx, container_idx), (container_idx, current_item_node_idx)))
-            feasible_by_grid = {
-                grid_idx: set(manager.get_feasible_mers(self.current_item["dimensions"]))
-                for grid_idx, manager in enumerate(self.mer_managers)
-            }
-            for mer_idx, mer_info in enumerate(all_mers):
-                if mer_info["mer_idx"] in feasible_by_grid[mer_info["grid_idx"]]:
-                    node_idx = mer_indices[mer_idx]
-                    edges.extend(((current_item_node_idx, node_idx), (node_idx, current_item_node_idx)))
-
-        for first, second in self._placed_touch_edges:
-            first_node = placed_start + first
-            second_node = placed_start + second
-            edges.extend(((first_node, second_node), (second_node, first_node)))
-
-        x = torch.tensor(node_features, dtype=torch.float)
-        node_type = torch.tensor(node_types, dtype=torch.long)
-        pos = torch.tensor(node_positions, dtype=torch.float)
-        edge_index = (
-            torch.tensor(edges, dtype=torch.long).t().contiguous()
-            if edges else torch.empty((2, 0), dtype=torch.long)
+        edges = np.concatenate((self._fixed_edges, self._placed_edges.rows, _both_ways(mer_edges)))
+        return Data(
+            x=torch.from_numpy(x),
+            edge_index=torch.from_numpy(edges.T.copy()),
+            node_type=torch.from_numpy(x[:, 0].astype(np.int64)),
         )
-        graph = Data(x=x, edge_index=edge_index, node_type=node_type, pos=pos)
-        graph.mer_node_indices = mer_indices
-        graph.current_item_node_idx = current_item_node_idx
-        return graph
 
     def mer_statistics(self):
         updates = sum(manager.update_count + 1 for manager in self.mer_managers)

@@ -14,7 +14,7 @@ def _source_path(name):
 
 
 def export_checkpoint(source, destination):
-    checkpoint = torch.load(source, map_location="cpu", weights_only=False)
+    checkpoint = torch.load(source, map_location="cpu", weights_only=True)
     actor_weights = checkpoint["actor_state_dict"]
     node_feature_dim = 13
     hidden_dim = 128
