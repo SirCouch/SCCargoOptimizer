@@ -27,6 +27,7 @@ Thumbs.db
 # Logs
 *.log
 *.txt
+!requirements-*.txt
 
 # Claude Code
 .claude/

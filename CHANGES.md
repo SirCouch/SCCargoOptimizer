@@ -1,5 +1,35 @@
 # Changes
 
+## Unreleased
+
+### New
+- **Cancel and progress.** Packing shows its progress and can be cancelled. Cancelling
+  keeps the previous result.
+- **Packing without a model.** If a ship's model can't be loaded, the built-in placement
+  search packs it. Before, the app silently used a model trained for another ship size, or
+  failed if there was none.
+
+### Changed
+- **Unload priority always decides packing order.** 32 SCU boxes used to be packed first
+  whatever their priority, which could push P1 boxes out of order. In a few cases one box
+  fewer now fits.
+- **Faster large manifests.** 999 × 1 SCU on the Hull-C takes about 4 s instead of 10 s,
+  and boxes that can't fit no longer slow down an overfull manifest. When the model rates
+  two spots equally, it may pick a different one than before.
+- **Pinned builds.** `requirements-cpu.txt`, `requirements-gpu.txt`, and
+  `requirements-dev.txt` list exact versions, and the build scripts install from them.
+- **Training code removed.** This repository now only contains inference. Training lives in
+  3d-Bin-packing-StarCitizen.
+
+### Fixed
+- **Lost presets.** A damaged `presets.json` is kept under a new name instead of being
+  overwritten by the next save, and an interrupted save no longer damages the file.
+- **Model status.** The app loads every model before it says "Models loaded", and names any
+  that failed. The Summary shows what packed each result.
+- **Mismatched checkpoints.** A checkpoint that doesn't match the model exactly is refused
+  instead of running with random weights.
+- **Closing while packing.** The app stops the running job before it exits.
+
 ## v0.1.8 - 2026-07-09
 
 ### New
