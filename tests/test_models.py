@@ -1,3 +1,4 @@
+"""The older models, which the app can still load. Their training checkpoints stand in for them."""
 from pathlib import Path
 
 import pytest
@@ -30,7 +31,7 @@ def graph(ships):
 
 @pytest.mark.parametrize("tier", ["small", "medium", "large"])
 def test_sparse_attention_matches_torch_geometric(tier, graph):
-    actor, _checkpoint = load_trained_model(ROOT / f"{tier}_actor_model.pt")
+    actor, _checkpoint = load_trained_model(ROOT / f"{tier}_gnn_model.pt")
     conv = actor.backbone.conv1
 
     with torch.inference_mode():
@@ -52,7 +53,7 @@ def test_incoming_edges_is_valid_csr_with_the_same_edges(graph):
 
 
 def _changed_checkpoint(tmp_path, change):
-    checkpoint = torch.load(ROOT / "small_actor_model.pt", weights_only=True)
+    checkpoint = torch.load(ROOT / "small_gnn_model.pt", weights_only=True)
     change(checkpoint)
     path = tmp_path / "changed.pt"
     torch.save(checkpoint, path)
@@ -77,8 +78,9 @@ def test_checkpoint_for_other_input_features_is_refused(tmp_path):
         load_trained_model(_changed_checkpoint(tmp_path, widen))
 
 
-def test_same_manifest_always_gives_the_same_layout(ships):
-    actor, _checkpoint = load_trained_model(ROOT / "medium_actor_model.pt")
+@pytest.mark.parametrize("checkpoint", ["medium_actor_model.pt", "medium_gnn_model.pt"])
+def test_same_manifest_always_gives_the_same_layout(checkpoint, ships):
+    actor, _checkpoint = load_trained_model(ROOT / checkpoint)
     layouts = [
         pack_single_manifest(actor, ships["Constellation Taurus"], MANIFEST)["placements"]
         for _ in range(2)

@@ -114,3 +114,5 @@ def test_summary_names_the_fallback_and_its_reason():
     assert "large_actor_model.pt: missing" in summary
     assert "large model" in MainWindow._format_result(None, {
         **result, "routing": {"model": "large", "expected_model": "large", "problem": None}})
+    assert "built-in search (beat the large model on this load)" in MainWindow._format_result(None, {
+        **result, "routing": {"model": None, "expected_model": "large", "problem": None}})

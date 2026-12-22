@@ -1247,10 +1247,12 @@ class MainWindow(QMainWindow):
         if routing:
             if routing["model"]:
                 lines.append(f"Packed by:          {routing['model']} model")
-            else:
+            elif routing["problem"]:
                 lines.append("Packed by:          built-in search")
                 lines.append(f"The {routing['expected_model']} model for this ship couldn't be used:")
                 lines.append(f"  {routing['problem']}")
+            else:
+                lines.append(f"Packed by:          built-in search (beat the {routing['expected_model']} model on this load)")
         lines.append("=" * 60)
 
         by_grid = {}

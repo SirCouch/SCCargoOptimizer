@@ -102,8 +102,8 @@ to CPU. Geometry and packing checks remain on CPU in every mode.
    individual container dimensions, blockers, support, stack weight, and unload
    order still constrain placement.
 6. Optionally save the ship and manifest as a named preset.
-7. Select **OPTIMIZE PACKING**. Large manifests can take several seconds;
-   **Cancel** stops the run and keeps the previous result. Then review both the
+7. Select **OPTIMIZE PACKING**. Most manifests take a second or two, but 1,000 boxes
+   or more can take 10 seconds and longer. **Cancel** stops the run and keeps the previous result. Then review both the
    **3D View** and **Summary** tabs. Any boxes the optimizer could not place
    appear in the amber staging area and in the Summary's **Unplaced** section.
 
@@ -186,11 +186,27 @@ The compact runtime checkpoints are:
 - `medium_actor_model.pt` for ships with 65–256 usable SCU
 - `large_actor_model.pt` for ships with more than 256 usable SCU
 
-Full training checkpoints can be converted into these inference-only files with
-`python tools\export_actor_checkpoints.py`. The training pipeline lives in the
-separate
+Each manifest is packed in up to three steps:
+
+1. The model picks the next box and its position, from legal placements only. If the
+   cargo is bigger than the ship, it first sees only the boxes there is room for,
+   earliest deliveries first.
+2. If the model leaves out boxes the grids have room for, the built-in search packs the
+   manifest too. The layout with more cargo in delivery order is kept.
+3. Boxes that are still left are placed out of delivery order where they fit, and marked
+   in the Summary. The rest are listed as unplaced.
+
+The models are trained in the separate
 [3d-Bin-packing-StarCitizen](https://github.com/SirCouch/3d-Bin-packing-StarCitizen)
-repository.
+repository: small is run v9 seed 2, medium is v10 seed 1, and large is v10 seed 1. Each
+file records the SHA-256 of the training checkpoint it was made from. To replace one:
+
+```powershell
+python tools\export_actor_checkpoints.py --medium path\to\training_checkpoint.pt
+```
+
+The `*_gnn_model.pt` files are the training checkpoints of the previous models. The app can
+still run those: export them with the same tool to go back.
 
 ## Development and validation
 

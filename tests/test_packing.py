@@ -84,7 +84,7 @@ def test_priority_decides_packing_order_before_size():
 
 @pytest.mark.parametrize("ship", [
     "Zeus Mk II CL", "Constellation Taurus", "RAFT", "Freelancer MAX", "A2 Hercules",
-    "Constellation Andromeda", "Perseus", "Asgard",
+    "Constellation Andromeda", "Perseus",  # the Asgard is in test_placement_model.py
 ])
 def test_big_last_box_does_not_push_first_boxes_out_of_order(ship, ships, router):
     result = router.route_manifest(ships[ship], BIG_LAST, diagnose=True)

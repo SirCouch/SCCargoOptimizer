@@ -53,8 +53,9 @@ class EnsembleRouter:
     """
     Packs each ship with the model trained for its size.
 
-    If that model can't be loaded, the built-in placement search packs the ship instead.
-    The search needs no model, and it packs better than a model trained for another size.
+    The built-in placement search packs the ship instead if that model can't be loaded, or if
+    the search does better. The search needs no model, and it packs better than a model
+    trained for another size.
     """
 
     def __init__(self, small_ckpt="small_actor_model.pt", medium_ckpt="medium_actor_model.pt",
@@ -108,15 +109,16 @@ class EnsembleRouter:
         """
         Pack a manifest with the model for this ship's size, or the built-in search without it.
 
-        result["routing"] says which one ran: "model" is the tier used (None for the
-        search), "expected_model" is the tier for this ship, and "problem" is why they differ.
+        result["routing"] says whose layout this is: "model" is the tier used (None for the
+        search), "expected_model" is the tier for this ship, and "problem" is why that model
+        couldn't be used. Without a problem, the search simply did better than the model.
         """
         tier = tier_for_volume(total_usable_volume(ship_grids))
         actor = self._load_actor(tier)
         result = pack_single_manifest(
             actor, ship_grids, manifest, device=self.device, diagnose=diagnose, on_step=on_step)
         result["routing"] = {
-            "model": tier if actor is not None else None,
+            "model": tier if result["packed_by"] == "model" else None,
             "expected_model": tier,
             "problem": self.load_errors.get(tier),
         }

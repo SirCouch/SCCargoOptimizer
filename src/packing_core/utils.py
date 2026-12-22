@@ -2,10 +2,13 @@
 import torch
 
 from scu_manifest_generator import SCU_DEFINITIONS, manifest_to_item_list
+from .action_graph import build_action_graph
+from .action_policy import PlacementActor, load_placement_actor
 from .box3d import Box3D
 from .drl_env import NODE_FEATURE_DIM, DRLBinPackingEnv
 from .grid_utils import serialize_grids
 from .models import ActorGNN
+from .placement_env import PlacementEnv
 
 
 def _actor_shape_from_weights(actor_weights, checkpoint):
@@ -24,8 +27,14 @@ def load_trained_model(checkpoint_path, device=None):
     Load an actor for inference, refusing any checkpoint that doesn't match it exactly.
 
     A partial match would leave some weights random, and the app would still appear to work.
+    Returns a PlacementActor, or an ActorGNN for the older models.
     """
     checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+    if "model_config" in checkpoint:
+        actor = load_placement_actor(checkpoint)
+        actor.to(torch.device(device or "cpu")).eval()
+        return actor, checkpoint
+
     if "actor_state_dict" in checkpoint:
         actor_weights = checkpoint["actor_state_dict"]
     elif "state_dict" in checkpoint:
@@ -125,13 +134,103 @@ def _choose_action(actor, env):
     return int(torch.argmax(logits).item())
 
 
+def _split_by_capacity(env):
+    """
+    Split the boxes into those the grids have room for, earliest deliveries first, and the rest.
+
+    Shown everything at once, the model leaves a few boxes of nearly every delivery behind when
+    a load is too big. Showing it the first part first keeps more deliveries whole.
+    """
+    first, rest, room = [], [], env.total_ship_volume
+    for item_idx, (width, length, height, _weight, _priority) in enumerate(env.cargo_manifest):
+        volume = width * length * height
+        if volume <= room:
+            first.append(item_idx)
+            room -= volume
+        else:
+            rest.append(item_idx)
+    return first, rest
+
+
+def _place_with_model(actor, env, on_step):
+    """
+    Let a PlacementActor place boxes until no remaining box fits in delivery order.
+
+    Returns True if every box the grids have room for was placed.
+    """
+    first, rest = _split_by_capacity(env)
+    for item_indices in (first, rest):
+        env.offer(item_indices)
+        while env.remaining:
+            if on_step is not None:
+                on_step(len(env.placed_indices), env.total_items)
+            state = build_action_graph(env)
+            options = state["placement"]
+            if len(options) == 0:
+                break
+            env.place(options[0 if len(options) == 1 else actor.choose(state)])
+    return set(first).issubset(env.placed_indices)
+
+
+def _place_with_search(env, on_step):
+    """Let the built-in search place every box it can without breaking delivery order."""
+    placed, no_fit = set(), set()
+    for item_idx, item_tuple in enumerate(env.cargo_manifest):
+        if on_step is not None:
+            on_step()
+        found = None if item_tuple in no_fit else env.find_candidate_placement(item_tuple)
+        if found is None:
+            no_fit.add(item_tuple)
+            continue
+        _apply_repair_placement(env, item_tuple, found)
+        no_fit.clear()
+        placed.add(item_idx)
+    return placed
+
+
+def _placed_cargo(env):
+    """Placed volume, in total and then per delivery, so on a tie the earliest delivery decides."""
+    volumes = dict.fromkeys(sorted({item[4] for item in env.cargo_manifest}), 0)
+    for placed in env.placed_items:
+        if not placed["is_blocker"]:
+            volumes[placed["priority"]] += placed["box"].volume
+    return sum(volumes.values()), *volumes.values()
+
+
+def _place_in_order(actor, grids_list, cargo_manifest, on_step):
+    """
+    Pack with a PlacementActor, or with the built-in search if that does better.
+
+    Better means more cargo in delivery order, or as much with more of the earliest delivery.
+
+    The search only runs when the model leaves out boxes that the grids have room for.
+    Returns (environment, indices of the placed boxes, True if the search's layout was kept).
+    """
+    env = PlacementEnv(grids_list=grids_list)
+    env.reset(cargo_manifest=cargo_manifest)
+    placed_all = _place_with_model(actor, env, on_step)
+    placed = set(env.placed_indices)
+    if placed_all:
+        return env, placed, False
+
+    searched = DRLBinPackingEnv(grids_list=grids_list)
+    searched.reset(cargo_manifest=cargo_manifest)
+    keep_progress = None if on_step is None else lambda: on_step(len(placed), len(cargo_manifest))
+    placed_by_search = _place_with_search(searched, keep_progress)
+    if _placed_cargo(searched) > _placed_cargo(env):
+        return searched, placed_by_search, True
+    return env, placed, False
+
+
 @torch.inference_mode()
 def pack_single_manifest(actor, grids_list, manifest, device=None, diagnose=False, on_step=None):
     """
     Pack a manifest, one box at a time.
 
-    actor: the model that picks each placement. With None, the built-in search places
-        every box, so packing still works without a model.
+    actor: the model that picks each placement. A PlacementActor also picks which box goes
+        next, and the built-in search replaces its layout if that does better. The boxes left
+        over are then placed out of delivery order where they fit. With None, the search
+        places every box, so packing still works without a model.
     on_step: called as on_step(boxes_done, total_boxes) before each box. It can raise to
         stop packing.
     """
@@ -140,9 +239,14 @@ def pack_single_manifest(actor, grids_list, manifest, device=None, diagnose=Fals
             actor.to(device)
         actor.eval()
 
-    env = DRLBinPackingEnv(grids_list=grids_list)
+    picks_boxes = isinstance(actor, PlacementActor)
     cargo_manifest = manifest_to_item_list(manifest)
-    env.reset(cargo_manifest=cargo_manifest)
+    already_placed, packed_by_search = set(), actor is None
+    if picks_boxes:
+        env, already_placed, packed_by_search = _place_in_order(actor, grids_list, cargo_manifest, on_step)
+    else:
+        env = DRLBinPackingEnv(grids_list=grids_list)
+        env.reset(cargo_manifest=cargo_manifest)
     diagnostics = {
         "missed_placements": [],
         "repaired_placements": [],
@@ -153,12 +257,16 @@ def pack_single_manifest(actor, grids_list, manifest, device=None, diagnose=Fals
     # Boxes that didn't fit. Until something else is placed, an identical box won't fit either.
     no_fit = set()
 
+    boxes_done = len(already_placed)
     for item_idx, item_tuple in enumerate(cargo_manifest):
+        if item_idx in already_placed:
+            continue
         if on_step is not None:
-            on_step(item_idx, len(cargo_manifest))
+            on_step(boxes_done, len(cargo_manifest))
+        boxes_done += 1
 
         action = None
-        if actor is not None and item_tuple not in no_fit:
+        if actor is not None and not picks_boxes and item_tuple not in no_fit:
             action = _choose_action(actor, env)
         if action is not None:
             _done, info = env.commit_action(action)
@@ -237,6 +345,7 @@ def pack_single_manifest(actor, grids_list, manifest, device=None, diagnose=Fals
     mer_stats = env.mer_statistics()
     result = {
         "success": True,
+        "packed_by": "search" if packed_by_search else "model",
         "ship_grids": serialize_grids(env.grid_defs),
         "placements": placements,
         "unplaced_items": unplaced_items,
