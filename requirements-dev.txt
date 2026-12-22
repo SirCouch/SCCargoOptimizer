@@ -1,0 +1,6 @@
+# The CPU build's exact versions, plus the test runner.
+-r requirements-cpu.txt
+pytest==9.0.3
+iniconfig==2.3.0
+pluggy==1.6.0
+Pygments==2.20.0

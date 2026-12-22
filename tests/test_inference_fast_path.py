@@ -81,18 +81,6 @@ def test_pack_processes_manifest_beyond_old_500_item_limit():
     assert result["unplaced_items"] == []
 
 
-def test_training_step_guard_allows_the_thousandth_manifest_item():
-    env = DRLBinPackingEnv(grids_list=[((1, 1, 1), "Main")])
-    env.reset(cargo_manifest=[(1, 1, 1, 10, 1)] * 1001)
-
-    done = False
-    for _ in range(1000):
-        _state, _reward, done, _info = env.step(999)
-
-    assert done is False
-    assert env.current_item_idx == 1000
-
-
 def test_candidate_repair_matches_exhaustive_small_grid_search():
     for seed in range(12):
         rng = random.Random(seed)

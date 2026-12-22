@@ -122,7 +122,7 @@
   <div class="row"><span class="k">Where</span><span>Amber zone, right side</span></div>
   <div class="row"><span class="k">Use</span><span>Drag into a grid</span></div>
   <h4>Other</h4>
-  <div class="row"><span class="k">Reset positions</span><span>Undoes all manual moves</span></div>
+  <div class="row"><span class="k">Reset positions</span><span>Undoes all manual moves and rotations</span></div>
   <div class="row"><span class="k">Outside grid</span><span>Orange edge = invalid spot for the model</span></div>
   <div class="row"><span class="k">Style / Palette</span><span>Bottom bar — 8-Bit mode, manufacturer colors</span></div>
 </div>
@@ -144,7 +144,7 @@
 
 <div id="controls" class="panel">
   <button onclick="resetView()" title="Reframe the camera around the ship">Reset View</button>
-  <button onclick="resetPositions()" title="Move every box back to where the model put it (undoes manual drags)">Reset Positions</button>
+  <button onclick="resetPositions()" title="Move every box back to where the model put it (undoes drags and rotations)">Reset Positions</button>
   <span class="sep"></span>
   <label title="When releasing a drag, snap to integer cells and gravity-snap to the nearest surface below"><input type="checkbox" id="snapToggle" checked> Snap</label>
   <label title="Allow click-and-drag to move boxes; turn off to use orbit camera anywhere"><input type="checkbox" id="dragToggle" checked> Drag</label>
@@ -2055,6 +2055,10 @@ window.resetPositions = function() {
   let remaining = itemMeshes.length;
   for (const r of itemMeshes) {
     cancelItemTween(r);
+    r.dims = [...r.geomDims];
+    r.info.dims = [...r.geomDims];
+    r.mesh.rotation.y = 0;
+    r.edge.rotation.y = 0;
     r.base.copy(r.originalPos);
     const target = baseItemPos(r);
     r.__tween = tweenItemTo(r, target, 400, () => {
@@ -2739,6 +2743,7 @@ window.__viewerDebug = {
   itemCount: () => itemMeshes.length,
   itemPos: (i) => itemMeshes[i] ? itemMeshes[i].mesh.position.toArray() : null,
   itemDims: (i) => itemMeshes[i] ? [...itemMeshes[i].dims] : null,
+  itemYaw: (i) => itemMeshes[i] ? itemMeshes[i].mesh.rotation.y : null,
   itemInfo: (i) => itemMeshes[i] ? JSON.parse(JSON.stringify(itemMeshes[i].info)) : null,
   screenXY: (i) => {
     const r = itemMeshes[i];
