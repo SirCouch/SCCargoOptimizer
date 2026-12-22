@@ -192,9 +192,12 @@ Each manifest is packed in up to three steps:
    cargo is bigger than the ship, it first sees only the boxes there is room for,
    earliest deliveries first.
 2. If the model leaves out boxes the grids have room for, the built-in search packs the
-   manifest too. The layout with more cargo in delivery order is kept.
+   manifest too.
 3. Boxes that are still left are placed out of delivery order where they fit, and marked
    in the Summary. The rest are listed as unplaced.
+
+If both packed the manifest, the app keeps the layout with more of the first delivery
+aboard. If that's equal, it keeps the one with more cargo in delivery order.
 
 The models are trained in the separate
 [3d-Bin-packing-StarCitizen](https://github.com/SirCouch/3d-Bin-packing-StarCitizen)
