@@ -85,8 +85,11 @@ a = Analysis(
     pathex=["src"],
     binaries=torch_b + tg_b + pyside_b + shiboken_b + opt_b,
     datas=[
-        ("frontend", "frontend"),
+        # Only what the app loads. The design pages in frontend/ stay out of the package.
+        ("frontend/viewer.html", "frontend"),
+        ("frontend/vendor", "frontend/vendor"),
         ("ships_cargo_grids.json", "."),
+        ("VERSION", "."),
     ] + model_datas + torch_d + tg_d + pyside_d + shiboken_d + opt_d,
     hiddenimports=[
         "scu_manifest_generator",

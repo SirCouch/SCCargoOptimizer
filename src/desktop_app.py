@@ -30,7 +30,6 @@ def _resource_root() -> Path:
 
 APP_ORG = "StarCitizen"
 APP_NAME = "CargoOptimizer"
-APP_VERSION = "0.1.8"
 
 
 def _user_data_dir() -> Path:
@@ -52,6 +51,7 @@ from scu_manifest_generator import SCU_DEFINITIONS
 from packing_core.grid_utils import grid_usable_volume, serialize_grid
 
 RESOURCE_ROOT = _resource_root()
+APP_VERSION = (RESOURCE_ROOT / "VERSION").read_text(encoding="utf-8").strip()
 SHIPS_FILE = RESOURCE_ROOT / "ships_cargo_grids.json"
 VIEWER_HTML = RESOURCE_ROOT / "frontend" / "viewer.html"
 PRESETS_FILE = _user_data_dir() / "presets.json"

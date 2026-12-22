@@ -18,6 +18,8 @@
   two spots equally, it may pick a different one than before.
 - **Pinned builds.** `requirements-cpu.txt`, `requirements-gpu.txt`, and
   `requirements-dev.txt` list exact versions, and the build scripts install from them.
+- **Smaller cleanups.** The app reads its version from `VERSION`, and packages no longer
+  include the design pages in `frontend/`.
 - **Training code removed.** This repository now only contains inference. Training lives in
   3d-Bin-packing-StarCitizen.
 
@@ -29,6 +31,8 @@
 - **Mismatched checkpoints.** A checkpoint that doesn't match the model exactly is refused
   instead of running with random weights.
 - **Closing while packing.** The app stops the running job before it exits.
+- **Reset Positions.** It now undoes rotations as well as moves. Before, a rotated box
+  returned to its place still turned, and could overlap its neighbours.
 
 ## v0.1.8 - 2026-07-09
 
