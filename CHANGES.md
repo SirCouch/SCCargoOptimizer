@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## v0.2.0 - 2026-12-22
 
 ### New
 - **New packing models.** All three models are replaced. They now choose which box goes
