@@ -8,7 +8,8 @@ from test_packing import random_manifest
 
 from packing_core.action_policy import PlacementActor
 from packing_core.placement_env import PlacementEnv
-from packing_core.utils import _split_by_capacity, load_trained_model, pack_single_manifest
+from packing_core.utils import _place_with_model, _split_by_capacity, load_trained_model, pack_single_manifest
+from scu_manifest_generator import manifest_to_item_list
 
 ROOT = Path(__file__).resolve().parents[1]
 TIERS = ("small", "medium", "large")
@@ -28,13 +29,14 @@ def test_bundled_models_are_placement_models(actors):
 
 @pytest.mark.parametrize("reference", REFERENCE, ids=lambda reference: reference["tier"])
 def test_layouts_match_the_training_repository(reference, actors, ships):
-    result = pack_single_manifest(
-        actors[reference["tier"]], ships[reference["ship"]], reference["manifest"], diagnose=True)
+    env = PlacementEnv(ships[reference["ship"]])
+    env.reset(manifest_to_item_list(reference["manifest"]))
+    with torch.inference_mode():
+        _place_with_model(actors[reference["tier"]], env, on_step=None)
 
-    placed_by_model = len(result["placements"]) - len(result["diagnostics"]["repaired_placements"])
     assert [
-        [box["priority"], box["grid_idx"], *box["position"], *box["dimensions"]]
-        for box in result["placements"][:placed_by_model]
+        [placed["priority"], placed["grid_idx"], *placed["box"].position, *placed["box"].dimensions]
+        for placed in env.placed_items if not placed["is_blocker"]
     ] == reference["placements"]
 
 
@@ -42,11 +44,13 @@ def test_only_marked_boxes_break_delivery_order(ships, router):
     for seed, (name, grids) in enumerate(ships.items()):
         result = router.route_manifest(grids, random_manifest(grids, seed), diagnose=True)
         repaired = result["diagnostics"]["repaired_placements"]
-        by_model = result["placements"][:len(result["placements"]) - len(repaired)]
+        marked = {(box["grid_idx"], *box["feasible_position"]) for box in repaired}
+        in_order = [box for box in result["placements"] if (box["grid_idx"], *box["position"]) not in marked]
 
         assert all(box["priority_relaxed"] for box in repaired), name
+        assert len(in_order) == len(result["placements"]) - len(repaired), name
         for grid_idx in range(len(grids)):
-            boxes = sorted((box["priority"], box["position"][1]) for box in by_model if box["grid_idx"] == grid_idx)
+            boxes = sorted((box["priority"], box["position"][1]) for box in in_order if box["grid_idx"] == grid_idx)
             for priority, y in boxes:
                 assert all(other_y >= y for other, other_y in boxes if other > priority), name
 
@@ -75,9 +79,24 @@ def test_search_replaces_the_model_only_when_it_does_better(actors, ships, monke
     def not_needed(*_args):
         raise AssertionError("the search ran although the model packed everything")
 
-    monkeypatch.setattr("packing_core.utils._place_with_search", not_needed)
+    monkeypatch.setattr("packing_core.utils._pack_one_by_one", not_needed)
     result = pack_single_manifest(actors["medium"], grids, manifest[1:])
     assert (result["packed_by"], len(result["placements"])) == ("model", 6)
+
+
+def test_first_delivery_is_not_left_behind_when_the_search_takes_it(actors, ships):
+    # In delivery order the model packs more, but then one P1 box fits nowhere. The search takes
+    # everything, with two boxes out of order.
+    manifest = [
+        {"scu_type": "8 SCU", "quantity": 10, "priority": 1},
+        {"scu_type": "16 SCU", "quantity": 2, "priority": 2},
+        {"scu_type": "1 SCU", "quantity": 12, "priority": 3},
+    ]
+    result = pack_single_manifest(actors["medium"], ships["Constellation Taurus"], manifest, diagnose=True)
+
+    assert result["packed_by"] == "search"
+    assert result["unplaced_items"] == []
+    assert len(result["diagnostics"]["priority_relaxed_placements"]) == 2
 
 
 def test_on_step_counts_every_box_and_can_stop_the_model(actors, ships):

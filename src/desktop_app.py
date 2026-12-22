@@ -1,3 +1,4 @@
+import ctypes
 import json
 import os
 import sys
@@ -54,6 +55,7 @@ RESOURCE_ROOT = _resource_root()
 APP_VERSION = (RESOURCE_ROOT / "VERSION").read_text(encoding="utf-8").strip()
 SHIPS_FILE = RESOURCE_ROOT / "ships_cargo_grids.json"
 VIEWER_HTML = RESOURCE_ROOT / "frontend" / "viewer.html"
+APP_ICON = RESOURCE_ROOT / "assets" / "app_icon.ico"
 PRESETS_FILE = _user_data_dir() / "presets.json"
 MAX_PRIORITY = 5
 SPLITTER_HANDLE_WIDTH = 8
@@ -1313,7 +1315,11 @@ class MainWindow(QMainWindow):
 
 
 def main():
+    if sys.platform == "win32" and not getattr(sys, "frozen", False):
+        # Run from source, the taskbar would group the window under Python and show its icon.
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(f"{APP_ORG}.{APP_NAME}")
     app = QApplication(sys.argv)
+    app.setWindowIcon(QIcon(str(APP_ICON)))
     app.setApplicationName("Star Citizen Cargo Optimizer")
     app.setStyle("Fusion")
     win = MainWindow()  # applies the saved theme's stylesheet app-wide

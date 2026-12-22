@@ -90,6 +90,7 @@ a = Analysis(
         ("frontend/vendor", "frontend/vendor"),
         ("ships_cargo_grids.json", "."),
         ("VERSION", "."),
+        ("assets/app_icon.ico", "assets"),
     ] + model_datas + torch_d + tg_d + pyside_d + shiboken_d + opt_d,
     hiddenimports=[
         "scu_manifest_generator",
@@ -139,7 +140,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=None,           # add a .ico path here when one's ready
+    icon="assets/app_icon.ico",
 )
 
 coll = COLLECT(

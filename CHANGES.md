@@ -1,17 +1,19 @@
 # Changes
 
-## Unreleased
+## v0.2.0 - 2026-12-22
 
 ### New
 - **New packing models.** All three models are replaced. They now choose which box goes
   next as well as where it goes. On test loads that fill the ship, everything came aboard
   in delivery order in 87% of small-ship loads (before: 60%), 49% of medium (14%), and 71%
   of large (19%).
-- **Cargo bigger than the ship.** The app now fills more of the grids and places far fewer
-  boxes out of delivery order. The trade-off: fewer deliveries are complete than before, up
-  to 12 percentage points on medium and large ships, and more small boxes stay behind.
+- **Cargo bigger than the ship.** On 492 random loads, the app now fits 3–4% more cargo and
+  places a third fewer boxes out of delivery order, with about as many complete deliveries
+  as before. On large ships, about two more boxes per load stay behind.
 - **Search as a check.** If a model leaves out boxes that the grids have room for, the
-  built-in search packs the load too, and the better layout is kept.
+  built-in search packs the load too. The app keeps the layout with more of the first
+  delivery aboard or, if that's equal, more cargo in delivery order.
+- **App icon.** The app has its own icon in Windows, on its window and on the taskbar.
 - **Cancel and progress.** Packing shows its progress and can be cancelled. Cancelling
   keeps the previous result.
 - **Packing without a model.** If a ship's model can't be loaded, the built-in placement
