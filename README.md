@@ -253,6 +253,7 @@ sc-cargo-optimizer/
 ├── small_actor_model.pt           # runtime actor: ≤64 usable SCU
 ├── medium_actor_model.pt          # runtime actor: 65–256 usable SCU
 ├── large_actor_model.pt           # runtime actor: >256 usable SCU
+├── assets/app_icon.ico            # icon for the app, its window, and the taskbar
 ├── frontend/
 │   ├── viewer.html                # Three.js scene and interaction controls
 │   └── vendor/three/              # vendored Three.js modules

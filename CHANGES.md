@@ -13,6 +13,7 @@
 - **Search as a check.** If a model leaves out boxes that the grids have room for, the
   built-in search packs the load too. The app keeps the layout with more of the first
   delivery aboard or, if that's equal, more cargo in delivery order.
+- **App icon.** The app has its own icon in Windows, on its window and on the taskbar.
 - **Cancel and progress.** Packing shows its progress and can be cancelled. Cancelling
   keeps the previous result.
 - **Packing without a model.** If a ship's model can't be loaded, the built-in placement
