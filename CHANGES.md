@@ -1,5 +1,12 @@
 # Changes
 
+## Unreleased
+
+### New
+- **Four new ships.** Constellation Mk V Centaurus (240 SCU), Galaxy (64), Galaxy [Cargo]
+  (720) and Galaxy [Medical] (68). Grid sizes and positions follow the game data for Alpha
+  4.10.3, so the 3D view shows each grid where it sits in the ship.
+
 ## v0.2.0 - 2026-12-22
 
 ### New

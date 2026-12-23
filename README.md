@@ -5,7 +5,7 @@ grids with trained Graph Attention Network (GAT) models.
 
 ## Features
 
-- **43 ships** loaded from `ships_cargo_grids.json`, including multi-grid layouts
+- **47 ships** loaded from `ships_cargo_grids.json`, including multi-grid layouts
   and blocked cargo-grid volumes
 - **Cargo manifest editor** for 1, 2, 4, 8, 16, 24, and 32 SCU containers, with
   quantities, unload priorities P1–P5, bulk editing, and live capacity totals

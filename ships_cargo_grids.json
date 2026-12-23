@@ -2174,6 +2174,191 @@
           }
         }
       ]
+    },
+    {
+      "name": "Constellation Mk V Centaurus",
+      "grids": [
+        {
+          "name": "Main",
+          "dimensions": [
+            6,
+            10,
+            4
+          ],
+          "layout": {
+            "position": [
+              0,
+              0,
+              0
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Galaxy",
+      "grids": [
+        {
+          "name": "Hangar Left",
+          "dimensions": [
+            2,
+            4,
+            4
+          ],
+          "layout": {
+            "position": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "name": "Hangar Right",
+          "dimensions": [
+            2,
+            4,
+            4
+          ],
+          "layout": {
+            "position": [
+              11,
+              0,
+              0
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Galaxy [Cargo]",
+      "grids": [
+        {
+          "name": "Hangar Left",
+          "dimensions": [
+            2,
+            4,
+            4
+          ],
+          "layout": {
+            "position": [
+              3.5,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "name": "Hangar Right",
+          "dimensions": [
+            2,
+            4,
+            4
+          ],
+          "layout": {
+            "position": [
+              14.5,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "name": "Cargo Bay Left",
+          "dimensions": [
+            4,
+            16,
+            4
+          ],
+          "layout": {
+            "position": [
+              0,
+              -28,
+              0
+            ]
+          }
+        },
+        {
+          "name": "Cargo Lift",
+          "dimensions": [
+            6,
+            12,
+            2
+          ],
+          "layout": {
+            "position": [
+              7,
+              -26,
+              0
+            ]
+          }
+        },
+        {
+          "name": "Cargo Bay Right",
+          "dimensions": [
+            4,
+            16,
+            4
+          ],
+          "layout": {
+            "position": [
+              16,
+              -28,
+              0
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Galaxy [Medical]",
+      "grids": [
+        {
+          "name": "Hangar Left",
+          "dimensions": [
+            2,
+            4,
+            4
+          ],
+          "layout": {
+            "position": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "name": "Hangar Right",
+          "dimensions": [
+            2,
+            4,
+            4
+          ],
+          "layout": {
+            "position": [
+              11,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "name": "Medical Room",
+          "dimensions": [
+            1,
+            2,
+            2
+          ],
+          "layout": {
+            "position": [
+              -2,
+              -15,
+              0
+            ]
+          }
+        }
+      ]
     }
   ]
 }
