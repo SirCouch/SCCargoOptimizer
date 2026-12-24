@@ -2,7 +2,15 @@
 
 ## Unreleased
 
+### New
+- **Four new ships.** Constellation Mk V Centaurus (240 SCU), Galaxy (64), Galaxy [Cargo]
+  (720) and Galaxy [Medical] (68). Grid sizes and positions follow the game data for Alpha
+  4.10.3, so the 3D view shows each grid where it sits in the ship.
+
 ### Fixed
+- **Hammerhead and Corsair cargo grids.** The Hammerhead now has its full 64 SCU (before: 40).
+  The Corsair is two layers high and nine long, not three high and six long, so its layouts
+  can be loaded in the game. Both match the game data for Alpha 4.10.3.
 - **Moving boxes in the 3D view.**
   - Lifting a box with Shift now follows the pointer. Pressing Shift partway through a drag
     lifts the box from where it is, not from where the drag began.
