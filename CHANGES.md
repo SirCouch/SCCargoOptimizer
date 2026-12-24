@@ -1,5 +1,26 @@
 # Changes
 
+## Unreleased
+
+### New
+- **Four new ships.** Constellation Mk V Centaurus (240 SCU), Galaxy (64), Galaxy [Cargo]
+  (720) and Galaxy [Medical] (68). Grid sizes and positions follow the game data for Alpha
+  4.10.3, so the 3D view shows each grid where it sits in the ship.
+
+### Fixed
+- **Hammerhead and Corsair cargo grids.** The Hammerhead now has its full 64 SCU (before: 40).
+  The Corsair is two layers high and nine long, not three high and six long, so its layouts
+  can be loaded in the game. Both match the game data for Alpha 4.10.3.
+- **Moving boxes in the 3D view.**
+  - Lifting a box with Shift now follows the pointer. Pressing Shift partway through a drag
+    lifts the box from where it is, not from where the drag began.
+  - Rotating a 2 SCU box keeps it on whole cells. If the turned box wouldn't fit its grid, it
+    isn't turned.
+  - A box that is too big for a grid shows a red outline there and goes back when released.
+    Before, it could show green and sink through the floor.
+  - The camera no longer locks when a packing result arrives during a drag.
+  - After you use a dropdown, clicking a box makes R and the arrow keys act on that box again.
+
 ## v0.2.0 - 2026-12-22
 
 ### New
