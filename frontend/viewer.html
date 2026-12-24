@@ -327,7 +327,7 @@ const SNAP_SEARCH_OFFSETS = (() => {
 let scene, camera, renderer, orbit;
 let ambLight, keyLight, fillLight;
 let pixelPass = null;  // { target, scene, camera, material } low-res pass for 8-bit style
-let dragState = null;  // { record, startPos, plane, offset, mode, lastValid, hasMoved, colliding }
+let dragState = null;  // { record, startPos, startDims, startYaw, plane, offset, lift, mode, lastValid, hasMoved, colliding }
 let itemMeshes = []; // {mesh, edge, mats, base, gridCenter, info, unplaced, originalPos, dims, geomDims}
 let blockerMeshes = []; // fixed cutout/obstacle records used for collision/support only
 let gridMeshes = []; // visuals for grid bounds (wireframe, label, floor)
@@ -558,6 +558,15 @@ function cancelItemTween(r, syncCurrent = false) {
   }
 }
 
+// Put a box that is still gliding where it is going.
+function finishItemTween(r) {
+  const tw = r.__tween;
+  if (!tw || tw.dead) return;
+  tw.update(1);
+  tw.dead = true;
+  tw.done();
+}
+
 function updateTweens() {
   if (!tweens.length) return;
   const now = performance.now();
@@ -652,10 +661,10 @@ function clearScene() {
   if (stagingZone) {
     scene.remove(stagingZone); disposeObjectResources(stagingZone); stagingZone = null;
   }
+  if (dragState) endDrag();  // or the camera would stay locked
   disposeGhost();
   itemMeshes = []; blockerMeshes = []; gridMeshes = []; gridHelpers = [];
   tweens = [];
-  dragState = null;
   selectedRec = null;
   hoverRec = null;
   document.getElementById('info').style.display = 'none';
@@ -2133,19 +2142,21 @@ function pickItem(event) {
   return hits.length > 0 ? hits[0] : null;
 }
 
-function makeDragPlane(point, mode) {
-  const plane = new THREE.Plane();
-  if (mode === 'vertical') {
-    // Plane perpendicular to camera-X (so Y movement projects naturally)
-    const camRight = new THREE.Vector3();
-    camera.getWorldDirection(camRight);
-    camRight.cross(camera.up).normalize();
-    plane.setFromNormalAndCoplanarPoint(camRight, point);
-  } else {
-    // Horizontal plane through the object's current Y
-    plane.setFromNormalAndCoplanarPoint(new THREE.Vector3(0, 1, 0), point);
-  }
-  return plane;
+// Horizontal plane through the object's current Y
+function makeDragPlane(point) {
+  return new THREE.Plane().setFromNormalAndCoplanarPoint(new THREE.Vector3(0, 1, 0), point);
+}
+
+// Lift a box straight up from where it is now, as far as the pointer moves up the screen.
+function beginLift(r, event) {
+  const from = r.mesh.position.clone();
+  const view = camera.getWorldDirection(new THREE.Vector3());
+  const depth = from.clone().sub(camera.position).dot(view);
+  const unitsPerPixel = 2 * depth * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))
+    / renderer.domElement.clientHeight;
+  // Height looks shorter from above. Seen from straight above it has no length at all, so limit this.
+  const foreshortening = Math.max(0.3, Math.hypot(view.x, view.z));
+  return { from, pointerY: event.clientY, unitsPerPixel: unitsPerPixel / foreshortening };
 }
 
 function intersectPlaneFromEvent(event, plane) {
@@ -2172,7 +2183,7 @@ function onPointerDown(event) {
   const r = hit.object.userData;
   cancelItemTween(r, true);
   const mode = event.shiftKey ? 'vertical' : 'horizontal';
-  const plane = makeDragPlane(r.mesh.position, mode);
+  const plane = makeDragPlane(r.mesh.position);
   const planeHit = intersectPlaneFromEvent(event, plane);
   if (!planeHit) return;
 
@@ -2180,7 +2191,10 @@ function onPointerDown(event) {
   dragState = {
     record: r,
     plane, mode,
+    lift: beginLift(r, event),
     startPos: r.mesh.position.clone(),
+    startDims: r.dims,
+    startYaw: r.mesh.rotation.y,
     lastValid: r.mesh.position.clone(),
     offset: new THREE.Vector3().subVectors(planeHit, r.mesh.position),
     hasMoved: false,
@@ -2191,6 +2205,8 @@ function onPointerDown(event) {
   showTip(mode === 'vertical'
     ? 'Free lift · release <kbd>Shift</kbd> to drop and auto-stack again'
     : 'Drag · <kbd>R</kbd> rotates · hold <kbd>Shift</kbd> for free lift');
+  // preventDefault keeps the focus where it is, and a dropdown would then take the keys.
+  document.activeElement?.blur();
   event.preventDefault();
 }
 
@@ -2243,25 +2259,30 @@ function onPointerDrag(event) {
   const wantsVertical = event.shiftKey;
   if (wantsVertical !== (dragState.mode === 'vertical')) {
     dragState.mode = wantsVertical ? 'vertical' : 'horizontal';
-    dragState.plane = makeDragPlane(r.mesh.position, dragState.mode);
-    const ph = intersectPlaneFromEvent(event, dragState.plane);
-    if (ph) dragState.offset.copy(ph).sub(r.mesh.position);
+    if (wantsVertical) {
+      dragState.lift = beginLift(r, event);
+    } else {
+      dragState.plane = makeDragPlane(r.mesh.position);
+      const ph = intersectPlaneFromEvent(event, dragState.plane);
+      if (ph) dragState.offset.copy(ph).sub(r.mesh.position);
+    }
     showTip(dragState.mode === 'vertical'
       ? 'Free lift · release <kbd>Shift</kbd> to drop and auto-stack again'
       : 'Drag · <kbd>R</kbd> rotates · hold <kbd>Shift</kbd> for free lift');
   }
-  const planeHit = intersectPlaneFromEvent(event, dragState.plane);
-  if (!planeHit) return;
-  const newPos = new THREE.Vector3().subVectors(planeHit, dragState.offset);
-
+  const newPos = new THREE.Vector3();
   if (dragState.mode === 'horizontal') {
+    const planeHit = intersectPlaneFromEvent(event, dragState.plane);
+    if (!planeHit) return;
+    newPos.subVectors(planeHit, dragState.offset);
     // Auto-stack: Y always sits on the highest overlapping surface (floor or box top)
     // at the new (X, Z). Drag the box across a pile and it walks up; over empty floor
     // it drops back to ground level.
     newPos.y = supportTopAt(r, newPos.x, newPos.z) + r.dims[2] / 2;
   } else {
-    newPos.x = dragState.startPos.x;
-    newPos.z = dragState.startPos.z;
+    const { from, pointerY, unitsPerPixel } = dragState.lift;
+    newPos.copy(from);
+    newPos.y += (pointerY - event.clientY) * unitsPerPixel;
     newPos.y = Math.max(nudgeFloorY(r, newPos) + r.dims[2] / 2, newPos.y);
   }
   setItemPos(r, newPos);
@@ -2310,6 +2331,7 @@ function ensureGhost(dims) {
 function showGhost(r, pos, valid) {
   ensureGhost(r.dims);
   ghostGroup.visible = true;
+  ghostGroup.userData.valid = valid;
   ghostGroup.position.copy(pos);
   const c = valid ? PAL.css.good : PAL.css.bad;
   ghostGroup.userData.edges.material.color.set(c);
@@ -2335,29 +2357,37 @@ function onPointerHover(event) {
   renderer.domElement.style.cursor = r ? (dragEnabled() ? 'grab' : 'pointer') : 'default';
 }
 
+function endDrag() {
+  dragState = null;
+  hideGhost();
+  orbit.enabled = true;
+  renderer.domElement.style.cursor = 'default';
+  hideTip();
+}
+
 function onPointerUp() {
   if (!dragState) return;
   const r = dragState.record;
   const moved = dragState.hasMoved;
 
-  // Decide the landing spot: snapped nearest-free cell, or the raw spot if snap
-  // is off and it's clear, or glide back to the last valid position.
+  // Decide the landing spot. With snap on: the nearest free cell, or back to how it was.
+  // With snap off: the raw spot if it's clear, or the last valid position.
   let target = null;
   if (moved) {
-    const fallback = findValidDragFallback(r, dragState.lastValid);
     if (snapEnabled()) {
-      target = findFreeSnapPosition(r, r.mesh.position) || fallback;
+      target = findFreeSnapPosition(r, r.mesh.position);
+      if (!target) {
+        turnTo(r, dragState.startDims, dragState.startYaw);
+        r.info.dims = [...r.dims];
+        target = dragState.startPos;
+      }
     } else if (collidesAt(r, r.mesh.position)) {
-      target = fallback;
+      target = findValidDragFallback(r, dragState.lastValid);
     }
   }
 
-  dragState = null;
-  hideGhost();
+  endDrag();
   updateItemVisual(r);
-  orbit.enabled = true;
-  renderer.domElement.style.cursor = 'default';
-  hideTip();
 
   if (!moved) {
     // Treat as a click: select for inspection
@@ -2395,10 +2425,6 @@ function collidesAt(r, pos) {
   return false;
 }
 
-function isColliding(r) {
-  return collidesAt(r, r.mesh.position);
-}
-
 function clearPosition(r, pos) {
   return pos && !collidesAt(r, pos) ? pos.clone() : null;
 }
@@ -2422,19 +2448,45 @@ function findValidDragFallback(r, primary) {
   return null;
 }
 
+function turnTo(r, dims, yaw) {
+  r.dims = dims;
+  r.mesh.rotation.y = yaw;
+  r.edge.rotation.y = yaw;
+}
+
+// Where a box belongs after a quarter turn, once r.dims is its new footprint. Turned about its
+// centre, a 2 × 1 box would sit half a cell off, so it turns about its corner instead. A box
+// that was in a grid stays inside it, if it fits.
+function turnedPosition(r, grid) {
+  const [w, l] = r.dims;
+  const turned = r.mesh.position.clone();
+  if ((w + l) % 2) {
+    turned.x += (w - l) / 2;
+    turned.z += (l - w) / 2;
+  }
+  if (grid !== -1 && fitsGrid(r, grid)) {
+    const o = lastGridOrigins[grid];
+    const [gw, gl] = gridDims(lastGrids[grid]);
+    turned.x = THREE.MathUtils.clamp(turned.x, o.x + w / 2, o.x + gw - w / 2);
+    turned.z = THREE.MathUtils.clamp(turned.z, o.z + l / 2, o.z + gl - l / 2);
+  }
+  return turned;
+}
+
 function rotateItem(r) {
   // Z-axis rotation (around vertical) swaps the X/Y footprint — matches the env's
   // training-time rotation constraint (height locked).
   if (!r) return false;
   const [dw, dl, dh] = r.dims;
   if (dw === dl) return false;  // square footprint — visual no-op
-  const oldMeshRotation = r.mesh.rotation.y;
-  const oldEdgeRotation = r.edge.rotation.y;
-  r.dims = [dl, dw, dh];
-  r.mesh.rotation.y += Math.PI / 2;
-  r.edge.rotation.y += Math.PI / 2;
+  const dragging = dragState && dragState.record === r;
+  if (!dragging) finishItemTween(r);
+  const grid = gridIndexContainingBox(r, r.mesh.position);
+  const oldDims = r.dims;
+  const oldYaw = r.mesh.rotation.y;
+  turnTo(r, [dl, dw, dh], oldYaw + Math.PI / 2);
 
-  if (dragState && dragState.record === r) {
+  if (dragging) {
     if (dragState.mode === 'horizontal') {
       const p = r.mesh.position.clone();
       p.y = supportTopAt(r, p.x, p.z) + dh / 2;
@@ -2442,9 +2494,7 @@ function rotateItem(r) {
     }
     const fallback = findValidDragFallback(r, r.mesh.position);
     if (!fallback) {
-      r.mesh.rotation.y = oldMeshRotation;
-      r.edge.rotation.y = oldEdgeRotation;
-      r.dims = [dw, dl, dh];
+      turnTo(r, oldDims, oldYaw);
       dragState.colliding = collidesAt(r, r.mesh.position);
       updateItemVisual(r);
       updateDropPreview(r);
@@ -2452,6 +2502,7 @@ function rotateItem(r) {
       return false;
     }
     dragState.lastValid.copy(fallback);
+    dragState.hasMoved = true;  // so that releasing it puts it on whole cells
     dragState.colliding = collidesAt(r, r.mesh.position);
     updateItemVisual(r);
     updateDropPreview(r);
@@ -2459,15 +2510,16 @@ function rotateItem(r) {
     return true;
   }
 
-  if (isColliding(r)) {
-    r.mesh.rotation.y -= Math.PI / 2;
-    r.edge.rotation.y -= Math.PI / 2;
-    r.dims = [dw, dl, dh];
+  const turned = turnedPosition(r, grid);
+  if (collidesAt(r, turned) || overlapsTooSmallGrid(r, turned)) {
+    turnTo(r, oldDims, oldYaw);
     showTip('No room to rotate here', 1400);
     return false;
   }
 
   r.info.dims = [...r.dims];
+  setItemPos(r, turned);
+  setBaseFromCurrent(r);
   updateValidity(r);
   return true;
 }
@@ -2482,6 +2534,20 @@ function selectItem(r) {
   } else {
     document.getElementById('info').style.display = 'none';
   }
+}
+
+function fitsGrid(r, i) {
+  return gridDims(lastGrids[i]).every((size, axis) => r.dims[axis] <= size);
+}
+
+// Would the box, at this position, stick into a grid that is too small for it?
+function overlapsTooSmallGrid(r, pos) {
+  return lastGrids.some((g, i) => {
+    if (fitsGrid(r, i)) return false;
+    const o = lastGridOrigins[i];
+    const [gw, gl, gh] = gridDims(g);
+    return boxesOverlap(pos, r.dims, { x: o.x + gw / 2, y: o.y + gh / 2, z: o.z + gl / 2 }, [gw, gl, gh]);
+  });
 }
 
 function gridFootprintContainsBox(i, r, pos, eps = 0.001) {
@@ -2584,15 +2650,16 @@ function computeSnappedPosition(r, pos) {
   }
   if (gidx !== -1) {
     const o = lastGridOrigins[gidx];
-    bottom = Math.min(bottom, o.y + gridDims(lastGrids[gidx])[2] - dh);
+    bottom = Math.max(o.y, Math.min(bottom, o.y + gridDims(lastGrids[gidx])[2] - dh));
   }
   return new THREE.Vector3(x, bottom + dh/2, z);
 }
 
 // Snap, and if the snapped cell is occupied, search nearby cells (spiralling
 // out to radius 2) for the closest free one. Returns null if everything nearby
-// is blocked.
+// is blocked, or if the box is too big for a grid it would stick into here.
 function findFreeSnapPosition(r, pos) {
+  if (overlapsTooSmallGrid(r, computeSnappedPosition(r, pos))) return null;
   const seen = new Set();
   const probe = new THREE.Vector3();
   for (const [dx, dz] of SNAP_SEARCH_OFFSETS) {
@@ -2601,7 +2668,7 @@ function findFreeSnapPosition(r, pos) {
     const key = `${cand.x.toFixed(2)},${cand.y.toFixed(2)},${cand.z.toFixed(2)}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    if (!collidesAt(r, cand)) return cand;
+    if (!collidesAt(r, cand) && !overlapsTooSmallGrid(r, cand)) return cand;
   }
   return null;
 }
@@ -2745,13 +2812,16 @@ window.__viewerDebug = {
   itemDims: (i) => itemMeshes[i] ? [...itemMeshes[i].dims] : null,
   itemYaw: (i) => itemMeshes[i] ? itemMeshes[i].mesh.rotation.y : null,
   itemInfo: (i) => itemMeshes[i] ? JSON.parse(JSON.stringify(itemMeshes[i].info)) : null,
-  screenXY: (i) => {
-    const r = itemMeshes[i];
-    if (!r) return null;
-    const v = r.mesh.position.clone().project(camera);
+  screenXY: (i) => itemMeshes[i] ? window.__viewerDebug.screenAt(itemMeshes[i].mesh.position.toArray()) : null,
+  screenAt: (point) => {
+    const v = new THREE.Vector3(...point).project(camera);
     const rect = renderer.domElement.getBoundingClientRect();
     return [rect.left + (v.x + 1) / 2 * rect.width, rect.top + (1 - v.y) / 2 * rect.height];
   },
+  gridOrigin: (i) => lastGridOrigins[i] ? { ...lastGridOrigins[i] } : null,
+  ghost: () => ghostGroup && ghostGroup.visible
+    ? { pos: ghostGroup.position.toArray(), valid: ghostGroup.userData.valid } : null,
+  orbitEnabled: () => orbit.enabled,
   selectedIndex: () => itemMeshes.indexOf(selectedRec),
   theme: () => ({ style: styleKey, palette: paletteKey, boxStyle: boxStyleKey,
                   retroBoxStyle: retroBoxStyleKey, priorityColors: priorityColorsOverride }),

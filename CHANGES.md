@@ -1,5 +1,18 @@
 # Changes
 
+## Unreleased
+
+### Fixed
+- **Moving boxes in the 3D view.**
+  - Lifting a box with Shift now follows the pointer. Pressing Shift partway through a drag
+    lifts the box from where it is, not from where the drag began.
+  - Rotating a 2 SCU box keeps it on whole cells. If the turned box wouldn't fit its grid, it
+    isn't turned.
+  - A box that is too big for a grid shows a red outline there and goes back when released.
+    Before, it could show green and sink through the floor.
+  - The camera no longer locks when a packing result arrives during a drag.
+  - After you use a dropdown, clicking a box makes R and the arrow keys act on that box again.
+
 ## v0.2.0 - 2026-12-22
 
 ### New
