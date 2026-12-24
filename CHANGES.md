@@ -7,6 +7,11 @@
   (720) and Galaxy [Medical] (68). Grid sizes and positions follow the game data for Alpha
   4.10.3, so the 3D view shows each grid where it sits in the ship.
 
+### Fixed
+- **Hammerhead and Corsair cargo grids.** The Hammerhead now has its full 64 SCU (before: 40).
+  The Corsair is two layers high and nine long, not three high and six long, so its layouts
+  can be loaded in the game. Both match the game data for Alpha 4.10.3.
+
 ## v0.2.0 - 2026-12-22
 
 ### New
